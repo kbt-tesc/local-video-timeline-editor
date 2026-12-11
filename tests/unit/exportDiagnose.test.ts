@@ -65,3 +65,18 @@ describe('withTimeout', () => {
     await expect(withTimeout(new Promise(() => {}), 10, '確認')).rejects.toThrow('確認');
   });
 });
+
+import { timeSeconds } from '../../src/media/service';
+
+describe('timeSeconds', () => {
+  it('mediabunny と同じく iterator を yield* しても読める', async () => {
+    let i = 0;
+    const src = timeSeconds(async () => (i < 3 ? { done: false, value: i++ } : { done: true, value: undefined }));
+    async function* viaYieldStar(s: AsyncIterable<number>) {
+      yield* s[Symbol.asyncIterator]() as AsyncIterableIterator<number>;
+    }
+    const out: number[] = [];
+    for await (const v of viaYieldStar(src)) out.push(v);
+    expect(out).toEqual([0, 1, 2]);
+  });
+});

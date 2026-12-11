@@ -254,6 +254,21 @@ export class SampleFrameStream implements FrameStream {
 
 /* ───────────────────────── 映像ソース ───────────────────────── */
 
+/**
+ * next だけを持つ async iterable を作る。返す iterator 自身も async iterable にしておく
+ * （mediabunny は内部で yield* iterator とするため、[Symbol.asyncIterator] が無いと
+ * 「is not async iterable」で止まり、書き出しの映像が真っ黒になっていた）。
+ */
+export function timeSeconds(next: () => Promise<IteratorResult<number, undefined>>): AsyncIterable<number> {
+  const iter: AsyncIterableIterator<number> = {
+    next: () => next() as Promise<IteratorResult<number>>,
+    [Symbol.asyncIterator]() {
+      return iter;
+    },
+  };
+  return { [Symbol.asyncIterator]: () => iter };
+}
+
 function iteratorOf<T>(x: Iterable<T> | AsyncIterable<T>): AsyncIterator<T> | Iterator<T> {
   if (Symbol.asyncIterator in x) return (x as AsyncIterable<T>)[Symbol.asyncIterator]();
   return (x as Iterable<T>)[Symbol.iterator]();
@@ -386,19 +401,15 @@ class VideoSourceImpl implements VideoSource {
           }
         } else {
           // mediabunny に渡す時刻列。return() されても元の iterator は閉じない（エラー後に続きを読むため）
-          const secs: AsyncIterable<number> = {
-            [Symbol.asyncIterator]: () => ({
-              next: async () => {
-                const r = await it.next();
-                if (r.done) {
-                  finished = true;
-                  return { done: true, value: undefined };
-                }
-                pulled++;
-                return { done: false, value: Math.max(r.value / 1e6, first) };
-              },
-            }),
-          };
+          const secs = timeSeconds(async () => {
+            const r = await it.next();
+            if (r.done) {
+              finished = true;
+              return { done: true, value: undefined };
+            }
+            pulled++;
+            return { done: false, value: Math.max(r.value / 1e6, first) };
+          });
           try {
             for await (const s of sink.samplesAtTimestamps(secs)) {
               yielded++;
