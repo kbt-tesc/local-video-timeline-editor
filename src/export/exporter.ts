@@ -2,7 +2,7 @@
 import {
   AudioBufferSource,
   BufferTarget,
-  CanvasSource,
+  VideoSampleSource,
   Mp4OutputFormat,
   Output,
   Quality,
@@ -35,6 +35,7 @@ import { projectDurationUs } from '../model/timeline';
 import type { GainEnvelope, Project } from '../model/types';
 import { PcmCursor, estimateEta, progressRatio, softLimitInPlace, PRE_FINALIZE } from './mix';
 import { guardWritable } from './stream';
+import { createFrameCapture, useReadback } from './frames';
 import {
   SAMPLE_RATE,
   clipFrameRanges,
@@ -95,17 +96,21 @@ async function safeCanEncodeAudio(codec: AudioCodecId): Promise<boolean> {
   }
 }
 
-function createCanvas(w: number, h: number): { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Ctx2D } {
+function createCanvas(
+  w: number, h: number, readback = false,
+): { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Ctx2D } {
+  // 画素を毎フレーム読み出すときは、読み出しが速い（メモリ上の）キャンバスにする
+  const opts: CanvasRenderingContext2DSettings = { alpha: false, willReadFrequently: readback };
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(w, h);
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', opts);
     if (ctx) return { canvas, ctx };
   }
   if (typeof document === 'undefined') throw new Error('Canvas を作れません（OffscreenCanvas も document もありません）');
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', opts);
   if (!ctx) throw new Error('Canvas 2D を取得できません');
   return { canvas, ctx };
 }
@@ -235,8 +240,10 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
       }
       output = new Output({ format, target: mbTarget });
 
-      const { canvas, ctx } = createCanvas(width, height);
-      const canvasSource = new CanvasSource(canvas, {
+      const readback = useReadback();
+      const { canvas, ctx } = createCanvas(width, height, readback);
+      const frameCapture = createFrameCapture(canvas, ctx, width, height, readback);
+      const canvasSource = new VideoSampleSource({
         codec: opts.videoCodec,
         quality: videoQuality(opts.quality),
         keyFrameInterval: 2,
@@ -353,11 +360,15 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
             }
             if (signal.aborted) throw abortError();
             compositor.render(ctx, plan, frames, { w: width, h: height }, 'export');
-            // CanvasSource.add は呼んだ時点で canvas を VideoFrame に写すので、await 前に Drawable を閉じてよい
-            const added = canvasSource.add(i / fps, 1 / fps);
+            // フレームは描いた時点の絵を写し取るので、エンコードを待つ前に Drawable を閉じてよい
+            const sample = frameCapture.capture(i / fps, 1 / fps);
             for (const d of frames.values()) d?.close();
             frames.clear();
-            await added;
+            try {
+              await canvasSource.add(sample);
+            } finally {
+              sample.close();
+            }
           } finally {
             for (const d of frames.values()) d?.close();
           }

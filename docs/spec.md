@@ -151,7 +151,7 @@ function resolveAudioGains(p: Project): GainEnvelope[];
 
 ## 6. 書き出し
 1. 解像度（プロジェクト / 1080p / 720p / 480p）、fps、画質、コーデック（`canEncodeVideo` が true のもの）、音声 AAC（不可なら Opus）。
-2. `Output` + `Mp4OutputFormat` + `CanvasSource` + `AudioBufferSource`。
+2. `Output` + `Mp4OutputFormat` + `VideoSampleSource` + `AudioBufferSource`。映像は毎フレーム、描いたキャンバスから `VideoSample` を作って渡す（src/export/frames.ts）。Android の Chrome ではキャンバスから直接作ったフレームをハードウェアエンコーダーに渡すと真っ黒になることがあるため、Android ではキャンバス（willReadFrequently）の画素を読み出し、I420（BT.709・リミテッドレンジ）に変換したメモリ上のデータから作る。`globalThis.__exportReadback = true / false` で切り替えて試せる。
 3. フレームループ: クリップごとに `samplesAtTimestamps`、`resolveFrame` で合成、`await canvasSource.add(t, 1/fps)`。
 4. 音声: 30 秒ごとに `OfflineAudioContext` でミックスし `AudioBufferSource.add()`。
 5. 進捗・キャンセル（AbortController → `output.cancel()`）。
