@@ -89,6 +89,7 @@ export function Header() {
   const rl = store.redoLabel.value;
   const st = SAVE_TEXT[saveState.value];
   const run = exportRun.value;
+  const pct = run.kind === 'running' ? Math.floor(run.progress.ratio * 100) : 0;
   void installAvailable.value; // ボタンの状態を更新するため購読
   const installed = isInstalledApp();
   return (
@@ -144,13 +145,15 @@ export function Header() {
           type="button"
           class="btn primary"
           data-testid="open-export"
+          title="書き出し"
+          aria-label={run.kind === 'running' ? `書き出し中 ${pct}%` : '書き出し'}
           onClick={() => {
             if (mobile) mobileTab.value = 'export';
             else exportOpen.value = true;
           }}
         >
           <Icon name="export" size={18} />
-          <span>{run.kind === 'running' ? `書き出し中 ${Math.floor(run.progress.ratio * 100)}%` : '書き出し'}</span>
+          <span class="export-label">{run.kind === 'running' ? (mobile ? `${pct}%` : `書き出し中 ${pct}%`) : '書き出し'}</span>
         </button>
       </div>
     </header>

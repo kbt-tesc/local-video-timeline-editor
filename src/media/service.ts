@@ -17,6 +17,7 @@ import type {
   AudioSource,
   Drawable,
   FrameStream,
+  FramesAtOptions,
   MediaService,
   PcmChunk,
   ProbeResult,
@@ -24,7 +25,7 @@ import type {
 } from '../engine/interfaces';
 import { newId } from '../model/defaults';
 import type { MediaAsset, Us } from '../model/types';
-import { SampleDrawable } from './drawable';
+import { SampleDrawable, toCpuSample } from './drawable';
 import { PcmAssembler } from './pcm';
 
 interface VideoInfo {
@@ -311,41 +312,101 @@ class VideoSourceImpl implements VideoSource {
     return st;
   }
 
-  framesAt(srcUs: Iterable<Us> | AsyncIterable<Us>): AsyncIterable<Drawable | null> {
-    return this.framesAtGen(srcUs);
+  framesAt(srcUs: Iterable<Us> | AsyncIterable<Us>, opts: FramesAtOptions = {}): AsyncIterable<Drawable | null> {
+    return this.framesAtGen(srcUs, opts);
   }
 
-  private async *framesAtGen(times: Iterable<Us> | AsyncIterable<Us>): AsyncGenerator<Drawable | null> {
+  private async *framesAtGen(times: Iterable<Us> | AsyncIterable<Us>, opts: FramesAtOptions): AsyncGenerator<Drawable | null> {
     const it = iteratorOf(times);
     let pulled = 0;
     let yielded = 0;
     let finished = false;
+    const issue = (msg: string, e?: unknown) => {
+      warn(msg, this.assetId, e);
+      try {
+        opts.onIssue?.(e ? `${msg}（${e instanceof Error ? e.message : String(e)}）` : msg);
+      } catch {
+        /* ignore */
+      }
+    };
+    const wrap = async (s: VideoSample): Promise<Drawable> =>
+      new SampleDrawable(opts.cpuCopy ? await toCpuSample(s) : s);
     try {
       const c = await this.ctx().catch(() => null);
+      if (!c) issue('素材を読めないため、空のフレームにします');
       if (c) {
         const first = c.info.firstTs;
-        // mediabunny に渡す時刻列。return() されても元の iterator は閉じない（エラー後に続きを読むため）
-        const secs: AsyncIterable<number> = {
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
+        const decoderOptions = opts.decode && opts.decode !== 'no-preference' ? { hardwareAcceleration: opts.decode } : undefined;
+        const sink = new VideoSampleSink(c.info.track, decoderOptions);
+        if (opts.method === 'sequential') {
+          // プレビューと同じく頭から順にデコードし、各時刻に「その時刻以下で最後のフレーム」を返す
+          let src: AsyncGenerator<VideoSample, void, unknown> | null = null;
+          let cur: VideoSample | null = null;
+          let next: VideoSample | null = null;
+          let ended = false;
+          try {
+            while (true) {
               const r = await it.next();
               if (r.done) {
                 finished = true;
-                return { done: true, value: undefined };
+                break;
               }
               pulled++;
-              return { done: false, value: Math.max(r.value / 1e6, first) };
-            },
-          }),
-        };
-        const sink = new VideoSampleSink(c.info.track);
-        try {
-          for await (const s of sink.samplesAtTimestamps(secs)) {
-            yielded++;
-            yield s ? new SampleDrawable(s) : null;
+              const t = Math.max(r.value / 1e6, first);
+              try {
+                src ??= sink.samples(t);
+                while (!ended) {
+                  if (!next) {
+                    const n = await src.next();
+                    if (n.done) {
+                      ended = true;
+                      break;
+                    }
+                    next = n.value;
+                  }
+                  if (next.timestamp <= t + 0.001 || !cur) {
+                    cur?.close();
+                    cur = next;
+                    next = null;
+                  } else break;
+                }
+              } catch (e) {
+                issue('書き出し用デコードに失敗しました。以降は空フレームにします', e);
+                ended = true;
+                cur?.close();
+                cur = null;
+              }
+              yielded++;
+              yield cur ? await wrap(cur.clone()) : null;
+            }
+          } finally {
+            cur?.close();
+            next?.close();
+            if (src) await src.return(undefined).catch(() => undefined);
           }
-        } catch (e) {
-          warn('書き出し用デコードに失敗しました。以降は空フレームにします', this.assetId, e);
+        } else {
+          // mediabunny に渡す時刻列。return() されても元の iterator は閉じない（エラー後に続きを読むため）
+          const secs: AsyncIterable<number> = {
+            [Symbol.asyncIterator]: () => ({
+              next: async () => {
+                const r = await it.next();
+                if (r.done) {
+                  finished = true;
+                  return { done: true, value: undefined };
+                }
+                pulled++;
+                return { done: false, value: Math.max(r.value / 1e6, first) };
+              },
+            }),
+          };
+          try {
+            for await (const s of sink.samplesAtTimestamps(secs)) {
+              yielded++;
+              yield s ? await wrap(s) : null;
+            }
+          } catch (e) {
+            issue('書き出し用デコードに失敗しました。以降は空フレームにします', e);
+          }
         }
       }
       // 取り出し済みで未応答の分と、残りの時刻はすべて null

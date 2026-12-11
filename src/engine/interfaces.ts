@@ -44,8 +44,20 @@ export interface VideoSource {
   /** 連続再生用ストリーム（fromUs から順にデコードして先読み） */
   stream(fromUs: Us): FrameStream;
   /** 書き出し用。単調増加の時刻列（重複可）に 1 対 1 で返す */
-  framesAt(srcUs: Iterable<Us> | AsyncIterable<Us>): AsyncIterable<Drawable | null>;
+  framesAt(srcUs: Iterable<Us> | AsyncIterable<Us>, opts?: FramesAtOptions): AsyncIterable<Drawable | null>;
   close(): void;
+}
+
+/** 書き出し用フレームの取り出し方（端末によって映像が真っ黒になる問題の回避用） */
+export interface FramesAtOptions {
+  /** timestamps: 時刻ごとに取り出す（標準） / sequential: 頭から順にデコード（プレビューと同じ方法） */
+  method?: 'timestamps' | 'sequential';
+  /** デコーダーの指定 */
+  decode?: 'no-preference' | 'prefer-software';
+  /** デコードしたフレームを一度メモリ上の画素にしてから描く（遅いが確実） */
+  cpuCopy?: boolean;
+  /** デコードの問題を知らせる（診断用） */
+  onIssue?: (message: string) => void;
 }
 
 export interface FrameStream {
@@ -124,6 +136,8 @@ export interface ExportOptions {
   audioCodec: AudioCodecId | null; // null = 音声なし
   container: 'mp4' | 'webm';
   quality: 'high' | 'medium' | 'low' | { videoBitrate: number };
+  /** 互換モード: 確認を省いて、いちばん確実な（遅い）方法で書き出す */
+  compat?: boolean;
 }
 
 export interface CodecSupport {
@@ -140,7 +154,23 @@ export interface SaveTarget {
   abort(): Promise<void>;
 }
 
-export interface ExportProgress { ratio: number; phase: 'video' | 'audio' | 'finalize'; etaSec: number | null }
+export interface ExportProgress {
+  ratio: number;
+  phase: 'check' | 'video' | 'audio' | 'finalize';
+  etaSec: number | null;
+  /** 映像の処理方法と確認結果（書き出し前の確認が終わったら付く） */
+  diag?: ExportDiagnostics;
+}
+
+/** 書き出しの診断情報。画面に出して、問題の切り分けに使う */
+export interface ExportDiagnostics {
+  /** 人が読める行 */
+  lines: string[];
+  /** 書き出した映像を時々確認して、真っ黒だった回数 / 確認した回数 */
+  blackChecks: { black: number; total: number };
+  /** 素材のフレームが取れなかった回数 / 映像のあるフレーム数 */
+  missingFrames: { missing: number; total: number };
+}
 
 export interface Exporter {
   support(width: number, height: number): Promise<CodecSupport>;

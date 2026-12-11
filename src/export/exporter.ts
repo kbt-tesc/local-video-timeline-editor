@@ -22,6 +22,7 @@ import type {
   Compositor,
   Ctx2D,
   Drawable,
+  ExportDiagnostics,
   ExportOptions,
   ExportProgress,
   Exporter,
@@ -36,6 +37,21 @@ import type { GainEnvelope, Project } from '../model/types';
 import { PcmCursor, estimateEta, progressRatio, softLimitInPlace, PRE_FINALIZE } from './mix';
 import { guardWritable } from './stream';
 import { createFrameCapture, useReadback } from './frames';
+import {
+  FRAME_ROUTES,
+  SAFE_FRAME_ROUTE,
+  encodeRoundTrip,
+  encodeRouteLabel,
+  encodeRoutes,
+  isBlack,
+  makeCanvas,
+  platformLabel,
+  resultLabel,
+  withTimeout,
+  type EncodeRoute,
+  type FrameRoute,
+} from './diagnose';
+import { measureSample } from '../media/drawable';
 import {
   SAMPLE_RATE,
   clipFrameRanges,
@@ -74,6 +90,9 @@ export function audioBitrate(q: ExportOptions['quality']): number {
 }
 
 const PROGRESS_INTERVAL_MS = 100;
+/** 書き出し中に映像の明るさを確かめる間隔（秒） */
+const BLACK_CHECK_INTERVAL_SEC = 2;
+const CHECK_TIMEOUT_MS = 20_000;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 function abortError(): DOMException {
@@ -96,29 +115,18 @@ async function safeCanEncodeAudio(codec: AudioCodecId): Promise<boolean> {
   }
 }
 
-function createCanvas(
-  w: number, h: number, readback = false,
-): { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Ctx2D } {
-  // 画素を毎フレーム読み出すときは、読み出しが速い（メモリ上の）キャンバスにする
-  const opts: CanvasRenderingContext2DSettings = { alpha: false, willReadFrequently: readback };
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(w, h);
-    const ctx = canvas.getContext('2d', opts);
-    if (ctx) return { canvas, ctx };
-  }
-  if (typeof document === 'undefined') throw new Error('Canvas を作れません（OffscreenCanvas も document もありません）');
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d', opts);
-  if (!ctx) throw new Error('Canvas 2D を取得できません');
-  return { canvas, ctx };
-}
-
 interface ClipStream {
   source: VideoSource | null;
   it: AsyncIterator<Drawable | null> | null;
   range: FrameRange;
+}
+
+function finalLines(
+  black: { black: number; total: number }, missing: { missing: number; total: number },
+): string[] {
+  const out = [`書き出し中の確認: 真っ黒だったのは ${black.total} 回中 ${black.black} 回`];
+  if (missing.total > 0) out.push(`素材のコマが取れなかった: ${missing.total} コマ中 ${missing.missing} コマ`);
+  return out;
 }
 
 export function createExporter(deps: { media: MediaService; compositor: Compositor }): Exporter {
@@ -217,6 +225,131 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
       }
       const hasAudio = audioCodec !== null;
 
+      // ---- 書き出し前の確認（映像が真っ黒にならない方法を選ぶ） ----
+      const diagLines: string[] = [`端末: ${platformLabel()}`];
+      const issues: string[] = [];
+      const onIssue = (m: string) => {
+        if (issues.length < 5 && !issues.includes(m)) issues.push(m);
+      };
+      const blackChecks = { black: 0, total: 0 };
+      const missingFrames = { missing: 0, total: 0 };
+      const makeDiag = (extra: string[] = []): ExportDiagnostics => ({
+        lines: [
+          ...diagLines,
+          ...extra,
+          ...(issues.length ? [`デコードの問題: ${issues.join(' / ')}`] : []),
+        ],
+        blackChecks: { ...blackChecks },
+        missingFrames: { ...missingFrames },
+      });
+      const sendDiag = (diag: ExportDiagnostics, phase: ExportProgress['phase'], ratio: number) => {
+        try {
+          onProgress({ ratio, phase, etaSec: null, diag });
+        } catch {
+          /* UI 側の例外で書き出しを止めない */
+        }
+      };
+      sendDiag(makeDiag(), 'check', 0);
+      if (opts.compat) diagLines.push('互換モード: 確実な方法で書き出します（遅くなります）');
+
+      // 1) エンコードの確認
+      const defaultReadback = useReadback();
+      const routes = opts.compat
+        ? encodeRoutes(true).filter((r) => r.accel === 'prefer-software').concat(encodeRoutes(true).filter((r) => r.accel !== 'prefer-software'))
+        : encodeRoutes(defaultReadback);
+      let encodeRoute: EncodeRoute = routes[0];
+      let encodeOk = false;
+      const encLog: string[] = [];
+      for (const r of routes) {
+        if (signal.aborted) throw abortError();
+        const res = await withTimeout(encodeRoundTrip(opts.videoCodec, width, height, fps, r), CHECK_TIMEOUT_MS, 'エンコードの確認').catch(
+          (e) => ({ result: 'error' as const, luma: null, detail: e instanceof Error ? e.message : String(e) }),
+        );
+        encLog.push(`${encodeRouteLabel(r)}=${resultLabel(res.result)}${res.luma !== null ? `(${res.luma})` : ''}${res.detail ? `[${res.detail}]` : ''}`);
+        if (res.result === 'ok') {
+          encodeRoute = r;
+          encodeOk = true;
+          break;
+        }
+      }
+      diagLines.push(`エンコードの確認: ${encLog.join('、')}`);
+      if (!encodeOk) diagLines.push('エンコードの確認で映像が残る方法が見つからなかったため、最初の方法で書き出します');
+
+      const readback = encodeRoute.readback;
+      const { canvas, ctx } = makeCanvas(width, height, readback);
+      const frameCapture = createFrameCapture(canvas, ctx, width, height, readback);
+
+      // 2) 素材の確認（最初の動画クリップの真ん中の 1 コマ）
+      const ranges = clipFrameRanges(p, fps, n);
+      let frameRoute: FrameRoute = opts.compat ? SAFE_FRAME_ROUTE : FRAME_ROUTES[0];
+      if (!opts.compat) {
+        const candidates = p.mainTrack.clips
+          .filter((c) => ranges.has(c.id) && media.has(c.assetId))
+          .sort((x, y) => ranges.get(x.id)!.first - ranges.get(y.id)!.first);
+        const clip = candidates[0];
+        if (!clip) {
+          diagLines.push('素材の確認: 省略（動画クリップなし）');
+        } else {
+          const r = ranges.get(clip.id)!;
+          const mid = Math.floor((r.first + r.end - 1) / 2);
+          const plan = resolveFrame(p, frameTimeUs(mid, fps));
+          const layer = plan.layers.find((l) => l.clipId === clip.id);
+          if (!layer) {
+            diagLines.push('素材の確認: 省略（確認するコマがない）');
+          } else {
+            const onePlan = { ...plan, layers: [{ ...layer, alpha: 1, blackOverlay: 0 }], subtitles: [] };
+            const log: string[] = [];
+            let found: FrameRoute | null = null;
+            for (const route of FRAME_ROUTES) {
+              if (signal.aborted) throw abortError();
+              const src = media.openVideo(clip.assetId);
+              let d: Drawable | null = null;
+              let label = '';
+              try {
+                if (!src) throw new Error('素材を開けません');
+                const iter = src
+                  .framesAt(clipSourceTimes(p, clip.id, fps, { first: mid, end: mid + 1 }), { ...route, onIssue })
+                  [Symbol.asyncIterator]();
+                const got = await withTimeout(iter.next(), CHECK_TIMEOUT_MS, '素材の確認');
+                d = got.done ? null : got.value;
+                await iter.return?.(undefined);
+                if (!d) {
+                  label = '失敗(コマなし)';
+                } else {
+                  const frames = new Map<string, Drawable | null>([[clip.id, d]]);
+                  compositor.render(ctx, onePlan, frames, { w: width, h: height }, 'export');
+                  const sample = frameCapture.capture(0, 1 / fps);
+                  try {
+                    const st = await measureSample(sample);
+                    label = `${isBlack(st) ? '黒' : 'OK'}(${Math.round(st.mean)})`;
+                    if (!isBlack(st)) found = route;
+                  } finally {
+                    sample.close();
+                  }
+                }
+              } catch (e) {
+                label = `失敗[${e instanceof Error ? e.message : String(e)}]`;
+              } finally {
+                d?.close();
+                try {
+                  src?.close();
+                } catch {
+                  /* noop */
+                }
+              }
+              log.push(`${route.label}=${label}`);
+              if (found) break;
+            }
+            diagLines.push(`素材の確認: ${log.join('、')}`);
+            if (found) frameRoute = found;
+            else diagLines.push('素材の確認でどの方法も暗かったため（暗い場面の可能性もあります）、標準の方法で書き出します');
+          }
+        }
+      }
+      diagLines.push(`使った方法: 素材=${frameRoute.label}、エンコード=${encodeRouteLabel(encodeRoute)}`);
+      sendDiag(makeDiag(), 'check', 0);
+      const framesOpts = { method: frameRoute.method, decode: frameRoute.decode, cpuCopy: frameRoute.cpuCopy, onIssue };
+
       // ---- Output ----
       const isStream = target.kind === 'stream';
       let bufferTarget: BufferTarget | null = null;
@@ -240,13 +373,11 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
       }
       output = new Output({ format, target: mbTarget });
 
-      const readback = useReadback();
-      const { canvas, ctx } = createCanvas(width, height, readback);
-      const frameCapture = createFrameCapture(canvas, ctx, width, height, readback);
       const canvasSource = new VideoSampleSource({
         codec: opts.videoCodec,
         quality: videoQuality(opts.quality),
         keyFrameInterval: 2,
+        ...(encodeRoute.accel !== 'no-preference' ? { hardwareAcceleration: encodeRoute.accel } : {}),
       });
       const videoMeta: VideoTrackMetadata = { frameRate: fps };
       if (useReserve) videoMeta.maximumPacketCount = counts.video;
@@ -265,7 +396,6 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
       await output.start();
 
       // ---- ループ ----
-      const ranges = clipFrameRanges(p, fps, n);
       const clipsById = new Map(p.mainTrack.clips.map((c) => [c.id, c]));
       const blocks = splitBlocks(n, fps);
       const totalSamples = blocks.length ? blocks[blocks.length - 1].sample1 : 0;
@@ -299,12 +429,13 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
         const clip = clipsById.get(clipId);
         if (!range || !clip) return null;
         const source = media.openVideo(clip.assetId);
-        const it = source ? source.framesAt(clipSourceTimes(p, clipId, fps, range))[Symbol.asyncIterator]() : null;
+        const it = source ? source.framesAt(clipSourceTimes(p, clipId, fps, range), framesOpts)[Symbol.asyncIterator]() : null;
         const st: ClipStream = { source, it, range };
         streams.set(clipId, st);
         return st;
       };
 
+      let nextBlackCheck = 0;
       for (const b of blocks) {
         // 音声 1 ブロック → 映像 1 ブロック（muxer の待ち行列を小さく保つ）
         if (audioSource) {
@@ -359,12 +490,31 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
               frames.set(layer.clipId, d);
             }
             if (signal.aborted) throw abortError();
+            let gotVideo = false;
+            for (const layer of plan.layers) {
+              const clip = clipsById.get(layer.clipId);
+              if (!clip || !media.has(clip.assetId)) continue;
+              missingFrames.total++;
+              if (frames.get(layer.clipId)) gotVideo = true;
+              else missingFrames.missing++;
+            }
             compositor.render(ctx, plan, frames, { w: width, h: height }, 'export');
             // フレームは描いた時点の絵を写し取るので、エンコードを待つ前に Drawable を閉じてよい
             const sample = frameCapture.capture(i / fps, 1 / fps);
             for (const d of frames.values()) d?.close();
             frames.clear();
             try {
+              // 時々、エンコーダーに渡す絵が真っ黒になっていないか確かめる（診断用）
+              if (gotVideo && i >= nextBlackCheck) {
+                nextBlackCheck = i + Math.max(1, Math.round(fps * BLACK_CHECK_INTERVAL_SEC));
+                try {
+                  const st = await measureSample(sample);
+                  blackChecks.total++;
+                  if (isBlack(st)) blackChecks.black++;
+                } catch {
+                  /* 測れなくても書き出しは続ける */
+                }
+              }
               await canvasSource.add(sample);
             } finally {
               sample.close();
@@ -392,7 +542,7 @@ export function createExporter(deps: { media: MediaService; compositor: Composit
         await target.finish(null);
       }
       try {
-        onProgress({ ratio: 1, phase: 'finalize', etaSec: 0 });
+        onProgress({ ratio: 1, phase: 'finalize', etaSec: 0, diag: makeDiag(finalLines(blackChecks, missingFrames)) });
       } catch {
         /* noop */
       }

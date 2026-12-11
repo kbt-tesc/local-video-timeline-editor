@@ -1902,3 +1902,66 @@ progress::-moz-progress-bar {
   flex: 1 1 140px;
   justify-content: center;
 }
+
+/* 書き出し: 互換モードのチェックと診断情報 */
+.check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+.export-diag {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.export-diag summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.export-diag ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  word-break: break-all;
+  user-select: text;
+}
+.export-diag .notice-actions,
+.export-panel .notice .btn {
+  margin-top: 6px;
+}
+
+/* スマホのヘッダー: 右のボタンが画面からはみ出さないよう詰める */
+.is-mobile .app-header {
+  gap: 6px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.is-mobile .brand > svg {
+  display: none;
+}
+.is-mobile .header-actions {
+  gap: 2px;
+  min-width: 0;
+}
+.is-mobile .header-actions .btn:not(.primary) {
+  width: var(--tap);
+  padding: 0;
+}
+.is-mobile .header-actions .btn.primary {
+  padding: 0 10px;
+  gap: 4px;
+}
+/* とても狭い画面では書き出しボタンもアイコンだけにする */
+@media (max-width: 359px) {
+  .is-mobile .header-actions .export-label {
+    display: none;
+  }
+  .is-mobile .header-actions .btn.primary {
+    width: var(--tap);
+    padding: 0;
+  }
+}

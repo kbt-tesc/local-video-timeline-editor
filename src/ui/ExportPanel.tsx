@@ -1,7 +1,7 @@
 // 書き出し（spec 6章）。デスクトップはダイアログ、モバイルは下部シートの中に表示。
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
-import type { AudioCodecId, CodecSupport, ExportProgress, VideoCodecId } from '../engine/interfaces';
+import type { AudioCodecId, CodecSupport, ExportDiagnostics, ExportProgress, VideoCodecId } from '../engine/interfaces';
 import { store } from '../state/store';
 import { errorText, hasServices, svc } from '../app/services';
 import { exportOpen, linkRev, toast } from '../app/uiState';
@@ -33,9 +33,21 @@ interface ExportForm {
   video: VideoCodecId | null;
   audio: AudioCodecId | null;
   container: Container;
+  /** 互換モード（確実だが遅い方法で書き出す） */
+  compat: boolean;
 }
 
-const form = signal<ExportForm>({ res: 'project', fps: 'project', quality: 'high', video: null, audio: null, container: 'mp4' });
+const form = signal<ExportForm>({ res: 'project', fps: 'project', quality: 'high', video: null, audio: null, container: 'mp4', compat: false });
+/** 最後の書き出しの診断情報 */
+export const exportDiag = signal<ExportDiagnostics | null>(null);
+
+/** 書き出した映像が真っ黒だった疑いがあるか */
+export function looksBlack(d: ExportDiagnostics | null): boolean {
+  if (!d) return false;
+  const { black, total } = d.blackChecks;
+  const { missing, total: mt } = d.missingFrames;
+  return (total > 0 && black / total >= 0.5) || (mt > 0 && missing / mt >= 0.5);
+}
 const support = signal<CodecSupport | null>(null);
 const supportFor = signal<string>('');
 const supportError = signal<string | null>(null);
@@ -62,6 +74,7 @@ const RES_OPTIONS: { value: ResolutionPreset; label: string }[] = [
 ];
 
 const PHASE: Record<ExportProgress['phase'], string> = {
+  check: '書き出し前の確認をしています',
   video: '映像を書き出しています',
   audio: '音声を処理しています',
   finalize: '仕上げています',
@@ -102,6 +115,7 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
   const running = run.kind === 'running';
   const dur = store.durationUs.value;
   const unlinked = hasServices() ? p.assets.filter((a) => !svc().media.has(a.id) && p.mainTrack.clips.some((c) => c.assetId === a.id)) : [];
+  const diag = exportDiag.value;
   const anyAudio = p.mainTrack.clips.some((c) => !c.muted && p.assets.find((a) => a.id === c.assetId)?.hasAudio);
 
   useEffect(() => {
@@ -128,7 +142,8 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
     const ac = new AbortController();
     const startedAt = performance.now();
     if (svc().player.playing.value) svc().player.pause();
-    exportRun.value = { kind: 'running', progress: { ratio: 0, phase: 'video', etaSec: null }, ac, startedAt };
+    exportRun.value = { kind: 'running', progress: { ratio: 0, phase: 'check', etaSec: null }, ac, startedAt };
+    exportDiag.value = null;
     try {
       await exporter.run(
         store.project.value,
@@ -140,17 +155,23 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
           audioCodec: anyAudio ? f.audio : null,
           container: f.container,
           quality: f.quality,
+          compat: f.compat,
         },
         target,
         ac.signal,
         (progress) => {
+          if (progress.diag) exportDiag.value = progress.diag;
           const cur = exportRun.value;
           if (cur.kind === 'running' && cur.ac === ac) exportRun.value = { ...cur, progress };
         },
       );
       const sec = (performance.now() - startedAt) / 1000;
       exportRun.value = { kind: 'done', name, sec };
-      toast(`「${name}」を書き出しました`, 'success', 6000);
+      if (looksBlack(exportDiag.value)) {
+        toast('書き出した映像が真っ黒の可能性があります。書き出し画面の診断情報を見てください', 'error', 10000);
+      } else {
+        toast(`「${name}」を書き出しました`, 'success', 6000);
+      }
     } catch (e) {
       if (ac.signal.aborted || isAbortError(e)) exportRun.value = { kind: 'cancelled' };
       else exportRun.value = { kind: 'error', message: errorText(e) };
@@ -287,6 +308,16 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
           />
           {!containers.includes('webm') && <span class="field-hint">WebM は AV1・VP9 と Opus（または音声なし）のときに選べます</span>}
         </Field>
+        <Field
+          label="処理方法"
+          wide
+          hint="書き出した映像が真っ黒になるときに使ってください。確認を省いて、確実だが遅い方法（ソフトウェアでのデコードとエンコード）で書き出します"
+        >
+          <label class="check-row">
+            <input type="checkbox" checked={f.compat} onChange={(e) => set({ compat: (e.currentTarget as HTMLInputElement).checked })} />
+            <span>互換モード（遅いが確実）</span>
+          </label>
+        </Field>
       </fieldset>
 
       <div class="export-summary muted small">
@@ -314,6 +345,17 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
         </p>
       )}
       {run.kind === 'cancelled' && <p class="notice">書き出しを中止しました。</p>}
+      {!running && looksBlack(diag) && (
+        <div class="notice warn" role="alert">
+          <p>書き出した映像が真っ黒の可能性があります。</p>
+          {!f.compat && (
+            <button type="button" class="btn" onClick={() => set({ compat: true })}>
+              互換モードを有効にする
+            </button>
+          )}
+        </div>
+      )}
+      {diag && <DiagView diag={diag} open={looksBlack(diag) || run.kind === 'error'} />}
 
       <div class="dialog-actions">
         {onClose && !running && (
@@ -332,6 +374,34 @@ export function ExportPanel({ onClose }: { onClose?: () => void }) {
         )}
       </div>
     </div>
+  );
+}
+
+function diagText(d: ExportDiagnostics): string {
+  return ['ローカル動画エディタ 書き出しの診断情報', ...d.lines].join('\n');
+}
+
+function DiagView({ diag, open }: { diag: ExportDiagnostics; open: boolean }) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(diagText(diag));
+      toast('診断情報をコピーしました', 'success', 3000);
+    } catch {
+      toast('コピーできませんでした。表示されている文字を長押しで選んでコピーしてください', 'error', 6000);
+    }
+  };
+  return (
+    <details class="export-diag" open={open}>
+      <summary>診断情報</summary>
+      <ul>
+        {diag.lines.map((l) => (
+          <li>{l}</li>
+        ))}
+      </ul>
+      <button type="button" class="btn" onClick={() => void copy()}>
+        <Icon name="copy" size={16} /> 診断情報をコピー
+      </button>
+    </details>
   );
 }
 

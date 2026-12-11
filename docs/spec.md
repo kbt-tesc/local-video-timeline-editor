@@ -152,6 +152,12 @@ function resolveAudioGains(p: Project): GainEnvelope[];
 ## 6. 書き出し
 1. 解像度（プロジェクト / 1080p / 720p / 480p）、fps、画質、コーデック（`canEncodeVideo` が true のもの）、音声 AAC（不可なら Opus）。
 2. `Output` + `Mp4OutputFormat` + `VideoSampleSource` + `AudioBufferSource`。映像は毎フレーム、描いたキャンバスから `VideoSample` を作って渡す（src/export/frames.ts）。Android の Chrome ではキャンバスから直接作ったフレームをハードウェアエンコーダーに渡すと真っ黒になることがあるため、Android ではキャンバス（willReadFrequently）の画素を読み出し、I420（BT.709・リミテッドレンジ）に変換したメモリ上のデータから作る。`globalThis.__exportReadback = true / false` で切り替えて試せる。
+   - **書き出し前の確認**（src/export/diagnose.ts）: 端末によって映像が真っ黒になる問題を避けるため、書き出しの前に次を試して、映像が残る方法を選ぶ。
+     - エンコードの確認: 模様を描いたキャンバスを 4 コマだけエンコードし、できたファイルをデコードし直して明るさを測る。キャンバスの渡し方（直接 / 画素読み出し）とエンコーダーの指定（自動 / ソフトウェア）の組み合わせを順に試す。
+     - 素材の確認: 最初の動画クリップの真ん中の 1 コマを、取り出し方（標準 / 順にデコード / 画素コピー / ソフトウェアデコード＋画素コピー）を変えて描き、エンコーダーに渡す絵の明るさを測る。
+     - 書き出し中も約 2 秒ごとに、エンコーダーに渡す絵が真っ黒でないか確かめる。
+     - 結果は書き出し画面の「診断情報」に出し、コピーできる。真っ黒の疑いがあるときは知らせて、互換モードを勧める。
+   - **互換モード**: 確認を省き、ソフトウェアデコード＋画素コピー、ソフトウェアエンコードを優先して書き出す（遅いが確実）。
 3. フレームループ: クリップごとに `samplesAtTimestamps`、`resolveFrame` で合成、`await canvasSource.add(t, 1/fps)`。
 4. 音声: 30 秒ごとに `OfflineAudioContext` でミックスし `AudioBufferSource.add()`。
 5. 進捗・キャンセル（AbortController → `output.cancel()`）。
