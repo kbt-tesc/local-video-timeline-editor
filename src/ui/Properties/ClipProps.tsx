@@ -30,6 +30,8 @@ import { Icon } from '../icons';
 import { EFFECT_SPECS, effectValue, setEffect } from '../logic/effects';
 import { formatSpeed, formatTime } from '../logic/time';
 import { live } from './live';
+import { placeVisible } from '../logic/transformGesture';
+import { displaySize } from '../../render/geometry';
 
 const SPEED_PRESETS = [0.5, 1, 1.5, 2];
 let handledFocus = 0;
@@ -48,10 +50,6 @@ const DIRECTIONS: { value: Direction; label: string }[] = [
   { value: 'up', label: '↑ 上' },
   { value: 'down', label: '↓ 下' },
 ];
-
-function patchClip(id: string, patch: Partial<Clip>) {
-  return (p: Project) => updateClip(p, id, patch);
-}
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const SCALE_PRESETS = [0.5, 1, 1.5, 2];
@@ -109,6 +107,16 @@ export function ClipProps({ clip, index }: { clip: Clip; index: number }) {
   const scaleH = live<number>((pp, v) => withTransform(pp, id, { scale: v }), '拡大縮小');
   const posX = live<number>((pp, v) => withTransform(pp, id, { x: v }), '移動');
   const posY = live<number>((pp, v) => withTransform(pp, id, { y: v }), '移動');
+  /** 便利ボタン: 見えている部分を中央に揃える / 画面にフィットさせる */
+  const place = (mode: 'center' | 'fit') => {
+    const pp = store.project.value;
+    const c = pp.mainTrack.clips.find((x) => x.id === id);
+    const a = c && pp.assets.find((x) => x.id === c.assetId);
+    if (!c || !a) return;
+    const ds = displaySize(a);
+    const next = placeVisible(ds.w, ds.h, pp.width, pp.height, c, mode);
+    store.commit(updateClip(pp, id, next), mode === 'fit' ? '画面にフィット' : '中央に揃える');
+  };
 
   return (
     <div class="props">
@@ -198,15 +206,15 @@ export function ClipProps({ clip, index }: { clip: Clip; index: number }) {
       </Section>
 
       <Section title="表示">
-        <Segmented
-          label="表示"
-          value={clip.fit}
-          options={[
-            { value: 'contain', label: '全体を表示' },
-            { value: 'cover', label: '画面を埋める' },
-          ]}
-          onChange={(v) => store.commit(patchClip(id, { fit: v })(store.project.value), '表示を変更')}
-        />
+        <p class="muted small">いまのトリミング・拡大率を基準に、見えている部分を合わせます。</p>
+        <div class="btn-row">
+          <button type="button" class="btn" disabled={!asset} onClick={() => place('center')}>
+            <Icon name="crosshair" size={16} /> 中央に揃える
+          </button>
+          <button type="button" class="btn" disabled={!asset} onClick={() => place('fit')}>
+            <Icon name="fit" size={16} /> 画面にフィット
+          </button>
+        </div>
       </Section>
 
       <Section

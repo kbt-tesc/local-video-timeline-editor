@@ -7,6 +7,7 @@ import {
   hitHandle,
   moveTransform,
   pinchScale,
+  placeVisible,
   pinchTransform,
   scaleAbout,
   scaleByHandle,
@@ -208,5 +209,33 @@ describe('2 本指の移動と拡大縮小', () => {
     expect(t.scale).toBeCloseTo(T0.scale, 6);
     expect(t.x).toBeCloseTo(T0.x + 61.5 / W, 6);
     expect(t.y).toBeCloseTo(T0.y + 30 / H, 6);
+  });
+});
+
+describe('中央に揃える・画面にフィット', () => {
+  // 1920×1080 の映像を 1920×1080 に出す
+  const base = { fit: 'contain' as const, transform: { scale: 1.5, x: 0.3, y: -0.2 }, crop: { l: 0.2, r: 0, t: 0, b: 0.1 } };
+  it('中央に揃える: 拡大率はそのまま、見えている部分の中心が画面の中央に来る', () => {
+    const r = placeVisible(1920, 1080, 1920, 1080, base, 'center');
+    expect(r.transform.scale).toBe(1.5);
+    const full = layerRects(1920, 1080, 1920, 1080, { ...base, transform: r.transform, offset: { x: 0, y: 0 } }).visible;
+    expect(full.x + full.w / 2).toBeCloseTo(960, 6);
+    expect(full.y + full.h / 2).toBeCloseTo(540, 6);
+  });
+  it('画面にフィット: 見えている部分がはみ出さず、縦か横がちょうど画面いっぱいになる', () => {
+    const r = placeVisible(1920, 1080, 1920, 1080, { ...base, fit: 'cover' }, 'fit');
+    expect(r.fit).toBe('contain');
+    const v = layerRects(1920, 1080, 1920, 1080, { fit: r.fit, transform: r.transform, crop: base.crop, offset: { x: 0, y: 0 } }).visible;
+    expect(v.x).toBeGreaterThanOrEqual(-1e-6);
+    expect(v.y).toBeGreaterThanOrEqual(-1e-6);
+    expect(v.x + v.w).toBeLessThanOrEqual(1920 + 1e-6);
+    expect(v.y + v.h).toBeLessThanOrEqual(1080 + 1e-6);
+    expect(Math.max(v.w / 1920, v.h / 1080)).toBeCloseTo(1, 6);
+    expect(v.x + v.w / 2).toBeCloseTo(960, 6);
+    expect(v.y + v.h / 2).toBeCloseTo(540, 6);
+  });
+  it('縦長の映像を横長の画面にフィットすると、高さいっぱいになる', () => {
+    const r = placeVisible(1080, 1920, 1920, 1080, { fit: 'contain', transform: { scale: 0.5, x: 0.1, y: 0 }, crop: { l: 0, r: 0, t: 0, b: 0 } }, 'fit');
+    expect(r.transform).toEqual({ scale: 1, x: 0, y: 0 });
   });
 });

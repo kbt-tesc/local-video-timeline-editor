@@ -1,7 +1,8 @@
 // プレビュー上の移動・拡大縮小・トリミング操作の計算（純関数）。
 // 座標はすべてプレビュー枠内の表示 px（W×H = 枠の大きさ）。
 import { CROP_MAX_SUM, POS_LIMIT, SCALE_MAX, SCALE_MIN } from '../../model/defaults';
-import type { ClipCrop, ClipTransform } from '../../model/types';
+import type { Clip, ClipCrop, ClipTransform } from '../../model/types';
+import { fitRect } from '../../render/geometry';
 
 /** 道具: 移動・拡大縮小をひとまとめにした transform と、トリミング */
 export type TransformTool = 'transform' | 'crop';
@@ -226,4 +227,33 @@ export function handleCursor(h: Handle | 'inside' | null, tool: TransformTool): 
     case 'se':
       return 'nwse-resize';
   }
+}
+
+/**
+ * 便利ボタン用。いまの見た目（トリミング後に見えている部分）を基準に配置を決める。
+ * center: 拡大率はそのままで、見えている部分を画面の中央に置く。
+ * fit: 見えている部分が画面いっぱいに収まる（はみ出さない）最大の拡大率にして、中央に置く。
+ * fw, fh: 映像の表示サイズ（回転後）、W, H: 出力の大きさ。
+ */
+export function placeVisible(
+  fw: number, fh: number, W: number, H: number,
+  clip: Pick<Clip, 'fit' | 'transform' | 'crop'>,
+  mode: 'center' | 'fit',
+): { fit: Clip['fit']; transform: ClipTransform } {
+  const fit: Clip['fit'] = mode === 'fit' ? 'contain' : clip.fit;
+  const base = fitRect(fw, fh, W, H, fit);
+  const c = clip.crop;
+  const visW = Math.max(1e-6, 1 - c.l - c.r);
+  const visH = Math.max(1e-6, 1 - c.t - c.b);
+  let s = clip.transform.scale > 0 ? clip.transform.scale : 1;
+  if (mode === 'fit' && base.w > 0 && base.h > 0) {
+    s = clamp(Math.min(W / (base.w * visW), H / (base.h * visH)), SCALE_MIN, SCALE_MAX);
+  }
+  // 見えている部分の中心は、映像の中心からトリミングの左右差・上下差の半分ずれる
+  const dx = ((c.l - c.r) / 2) * base.w * s;
+  const dy = ((c.t - c.b) / 2) * base.h * s;
+  return {
+    fit,
+    transform: clampTransform({ scale: s, x: -dx / Math.max(1, W) || 0, y: -dy / Math.max(1, H) || 0 }),
+  };
 }

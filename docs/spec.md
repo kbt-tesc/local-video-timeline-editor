@@ -85,6 +85,7 @@ interface SubtitleStyle {
 
 ### 配置（`transform`）とトリミング（`crop`）
 - `transform.scale`: fit（contain/cover）後の大きさに対する倍率。0.1〜8。
+- fit はプロパティから直接は選ばない（古いプロジェクトの cover はそのまま描く）。プロパティの「表示」には便利ボタンが 2 つ: 「中央に揃える」（拡大率はそのまま、トリミング後に見えている部分の中心を画面中央へ）と「画面にフィット」（fit を contain にし、見えている部分がはみ出さない最大の拡大率にして中央へ）。計算は `placeVisible`（ui/logic/transformGesture.ts）。
 - `transform.x / y`: 映像の中心のずれ（出力の幅・高さに対する比率。0 = 中央）。−2〜2。
 - `crop.l / t / r / b`: 表示（回転後）フレームの各辺を隠す比率。各 0 以上、`l+r ≤ 0.95`、`t+b ≤ 0.95`。隠すだけで拡大はしない。
 - 古い保存データで欠けていれば `normalizeProject` が既定値を補う。分割・複製では両方のクリップが同じ値を持つ。

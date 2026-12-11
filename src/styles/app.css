@@ -1860,3 +1860,14 @@ progress::-moz-progress-bar {
 .confirm-text {
   white-space: pre-wrap;
 }
+
+/* プロパティのボタンを横に並べる（狭いときは折り返す） */
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.btn-row .btn {
+  flex: 1 1 140px;
+  justify-content: center;
+}
