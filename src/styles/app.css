@@ -629,6 +629,7 @@ input[type='range'] {
   place-items: center;
   padding: 12px;
   overflow: hidden;
+  touch-action: none;
 }
 .preview-frame {
   position: relative;

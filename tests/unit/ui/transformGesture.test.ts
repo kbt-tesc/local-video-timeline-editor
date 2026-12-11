@@ -6,6 +6,7 @@ import {
   handleSigns,
   hitHandle,
   moveTransform,
+  pinchScale,
   pinchTransform,
   scaleAbout,
   scaleByHandle,
@@ -63,11 +64,11 @@ describe('つまみ', () => {
   });
 
   it('カーソル', () => {
-    expect(handleCursor('inside', 'move')).toBe('move');
-    expect(handleCursor('inside', 'scale')).toBe('');
-    expect(handleCursor('e', 'scale')).toBe('ew-resize');
+    expect(handleCursor('inside', 'transform')).toBe('move');
+    expect(handleCursor('inside', 'crop')).toBe('');
+    expect(handleCursor('e', 'transform')).toBe('ew-resize');
     expect(handleCursor('ne', 'crop')).toBe('nesw-resize');
-    expect(handleCursor(null, 'move')).toBe('');
+    expect(handleCursor(null, 'transform')).toBe('');
   });
 });
 
@@ -185,5 +186,27 @@ describe('トリミング（つまみ）', () => {
     expect(c.r).toBe(0.5);
     const d = cropByHandle({ l: 0, t: 0.9, r: 0, b: 0 }, 's', 0, -450, 800, 450);
     expect(d.b).toBeCloseTo(0.05);
+  });
+});
+
+describe('2 本指の移動と拡大縮小', () => {
+  it('指の間隔の変化が小さいうちは拡大縮小しない', () => {
+    expect(pinchScale(1, 0.08)).toBe(1);
+    expect(pinchScale(1.05, 0.08)).toBe(1);
+    expect(pinchScale(0.95, 0.08)).toBe(1);
+  });
+  it('境目を越えると超えた分だけ拡大縮小し、倍率は飛ばない', () => {
+    expect(pinchScale(1.08, 0.08)).toBeCloseTo(1, 6);
+    expect(pinchScale(1.08 * 1.5, 0.08)).toBeCloseTo(1.5, 6);
+    expect(pinchScale(0.92, 0.08)).toBeCloseTo(1, 6);
+    expect(pinchScale(0.92 * 0.5, 0.08)).toBeCloseTo(0.5, 6);
+    expect(pinchScale(2, 0)).toBe(2);
+    expect(pinchScale(NaN, 0.08)).toBe(1);
+  });
+  it('2 本指をそろえて動かすと、倍率は変えずに動いた分だけ移動する', () => {
+    const t = pinchTransform(T0, [{ x: 100, y: 100 }, { x: 200, y: 100 }], [{ x: 160, y: 130 }, { x: 263, y: 130 }], geom(T0).center, W, H, 0.08);
+    expect(t.scale).toBeCloseTo(T0.scale, 6);
+    expect(t.x).toBeCloseTo(T0.x + 61.5 / W, 6);
+    expect(t.y).toBeCloseTo(T0.y + 30 / H, 6);
   });
 });

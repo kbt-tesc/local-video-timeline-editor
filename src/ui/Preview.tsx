@@ -39,6 +39,7 @@ import {
   handleSigns,
   hitHandle,
   moveTransform,
+  PINCH_DEADZONE,
   pinchTransform,
   scaleAbout,
   scaleByHandle,
@@ -71,7 +72,8 @@ interface XfTarget {
 
 interface XfGesture {
   clipId: string;
-  mode: 'move' | 'scale' | 'crop' | 'pinch';
+  /** idle: 1 本指で映像の外を押しただけ（2 本目の指が来たら移動・拡大縮小を始める） */
+  mode: 'move' | 'scale' | 'crop' | 'pinch' | 'idle';
   handle: Handle | null;
   /** 押している指・ポインタの現在位置 */
   ptrs: Map<number, Pt>;
@@ -271,8 +273,8 @@ export function Preview() {
   const handleOpts = (tg: XfTarget, tool: TransformTool, touch: boolean) => ({
     tol: touch ? HANDLE_TOL_PX_TOUCH : HANDLE_TOL_PX,
     // 四隅を出すかは表示と揃える（タッチ向けの画面では大きい枠のときだけ）
-    corners: tool !== 'move' && showCorners(tg.shown, touch || coarsePointer.value || isMobileLayout.value),
-    edges: tool !== 'move',
+    corners: showCorners(tg.shown, touch || coarsePointer.value || isMobileLayout.value),
+    edges: true,
   });
 
   /** 基準を今の状態に取り直す（指の本数が変わったとき・開始時） */
@@ -288,8 +290,7 @@ export function Preview() {
     g.start = new Map(g.ptrs);
     if (g.ptrs.size >= 2) {
       g.mode = 'pinch';
-      g.scaled = true;
-    } else if (g.mode === 'pinch') g.mode = 'move';
+    } else if (g.mode === 'pinch') g.mode = g.touch ? 'idle' : 'move';
   };
 
   const finishXf = (cancel: boolean) => {
@@ -303,6 +304,7 @@ export function Preview() {
   };
 
   const applyXf = (g: XfGesture) => {
+    if (g.mode === 'idle') return;
     const ids = [...g.start.keys()].filter((id) => g.ptrs.has(id));
     if (ids.length === 0) return;
     if (!g.moved) {
@@ -339,7 +341,9 @@ export function Preview() {
     if (g.mode === 'pinch' && ids.length >= 2) {
       const b0 = g.start.get(ids[1])!;
       const b1 = g.ptrs.get(ids[1])!;
-      transform = pinchTransform(g.t0, [a0, b0], [a1, b1], g.center0, g.W, g.H);
+      // 2 本指: 一緒に動かせば移動、間隔を広げ・狭めれば拡大縮小
+      transform = pinchTransform(g.t0, [a0, b0], [a1, b1], g.center0, g.W, g.H, PINCH_DEADZONE);
+      if (Math.abs(transform.scale - g.t0.scale) > 1e-6) g.scaled = true;
       guides.value = { v: false, h: false };
     } else if (g.mode === 'scale' && g.handle) {
       transform = scaleByHandle(g.t0, g.handle, dx, dy, g.shown0, g.center0, g.W, g.H);
@@ -363,7 +367,7 @@ export function Preview() {
     const proj = store.project.value;
     const t = shownTime();
     let tg = activeTarget(W, H);
-    let hit: Handle | 'inside' | null = tg ? hitHandle(tg.shown, x, y, handleOpts(tg, tool, touch)) : null;
+    let hit: Handle | 'inside' | 'outside' | null = tg ? hitHandle(tg.shown, x, y, handleOpts(tg, tool, touch)) : null;
     if (!tg || hit === null) {
       // 別のクリップの上なら、それを選ぶ
       const other = clipAtPoint(proj, t, x, y, W, H);
@@ -371,9 +375,9 @@ export function Preview() {
         store.select({ kind: 'clip', id: other });
         tg = findTarget(proj, t, other, W, H);
         hit = tg ? 'inside' : null;
-      } else if (tg && touch && tool !== 'crop') {
-        // タッチ: 選択中クリップの外でも、1 本指で移動・2 本指で拡大縮小
-        hit = 'inside';
+      } else if (tg && touch && tool === 'transform') {
+        // タッチ: 選択中クリップの外（編集領域のどこでも）を押したら、2 本目の指を待つ
+        hit = 'outside';
       }
     }
     if (!tg || hit === null) return false;
@@ -381,9 +385,11 @@ export function Preview() {
     blurEditable();
     let mode: XfGesture['mode'] | null = null;
     let handle: Handle | null = null;
-    if (hit === 'inside') {
-      if (tool === 'move' || (touch && tool === 'scale')) mode = 'move';
-    } else if (tool === 'scale') {
+    if (hit === 'outside') {
+      mode = 'idle';
+    } else if (hit === 'inside') {
+      if (tool === 'transform') mode = 'move';
+    } else if (tool === 'transform') {
       mode = 'scale';
       handle = hit;
     } else if (tool === 'crop') {
@@ -418,7 +424,7 @@ export function Preview() {
     if (e.button !== 0) return;
     const g = xfRef.current;
     if (g) {
-      // 操作中にもう 1 本の指: 移動・拡大縮小ならピンチへ
+      // 操作中にもう 1 本の指: 2 本指の移動・拡大縮小へ
       if (g.touch && e.pointerType === 'touch' && g.mode !== 'crop' && g.mode !== 'scale' && g.ptrs.size < 2) {
         e.preventDefault();
         const { x, y } = toLocal(e);
@@ -522,9 +528,9 @@ export function Preview() {
     }
   };
 
-  /** 拡大縮小の道具ではホイールでも拡大縮小（カーソル位置を基準に。止まって少ししたら確定） */
+  /** 移動・拡大縮小の道具ではホイールでも拡大縮小（カーソル位置を基準に。止まって少ししたら確定） */
   const onWheel = (e: WheelEvent) => {
-    if (transformTool.value !== 'scale' || xfRef.current || dragRef.current) return;
+    if (transformTool.value !== 'transform' || xfRef.current || dragRef.current) return;
     const { x, y, W, H } = toLocal(e);
     const tg = activeTarget(W, H);
     if (!tg) return;
@@ -591,26 +597,27 @@ export function Preview() {
     sel?.kind === 'clip' && !playing && hasServices()
       ? findTarget(p, paintedTime(store.playheadUs.value, store.durationUs.value), sel.id, fit.value.w, fit.value.h)
       : null;
-  const handles: Handle[] = xt && tool !== 'move'
+  const handles: Handle[] = xt
     ? [...EDGE_HANDLES, ...(showCorners(xt.shown, touchUi) ? CORNER_HANDLES : [])]
     : [];
 
   return (
     <div class="preview">
-      <div class="preview-stage" ref={stageRef}>
-        <div
-          class="preview-frame"
-          style={{ width: `${fit.value.w}px`, height: `${fit.value.h}px` }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={(e) => endDrag(e, false)}
-          onPointerCancel={(e) => endDrag(e, true)}
-          onPointerLeave={() => {
-            if (cursor.value) cursor.value = '';
-          }}
-          onDblClick={onDblClick}
-          onWheel={onWheel}
-        >
+      {/* 操作は編集領域（プレビューの周りの余白も含む）全体で受ける。スマホの 2 本指操作は映像の外からでもできる */}
+      <div
+        class="preview-stage"
+        ref={stageRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => endDrag(e, false)}
+        onPointerCancel={(e) => endDrag(e, true)}
+        onPointerLeave={() => {
+          if (cursor.value) cursor.value = '';
+        }}
+        onDblClick={onDblClick}
+        onWheel={onWheel}
+      >
+        <div class="preview-frame" style={{ width: `${fit.value.w}px`, height: `${fit.value.h}px` }}>
           <canvas
             ref={canvasRef}
             class="preview-canvas"
@@ -672,8 +679,7 @@ function rectStyle(r: Rect) {
 }
 
 const TOOL_OPTIONS: { value: TransformTool; label: string }[] = [
-  { value: 'move', label: '移動' },
-  { value: 'scale', label: '拡大縮小' },
+  { value: 'transform', label: '移動・拡大縮小' },
   { value: 'crop', label: 'トリミング' },
 ];
 

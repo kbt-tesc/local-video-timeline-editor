@@ -3,7 +3,8 @@
 import { CROP_MAX_SUM, POS_LIMIT, SCALE_MAX, SCALE_MIN } from '../../model/defaults';
 import type { ClipCrop, ClipTransform } from '../../model/types';
 
-export type TransformTool = 'move' | 'scale' | 'crop';
+/** 道具: 移動・拡大縮小をひとまとめにした transform と、トリミング */
+export type TransformTool = 'transform' | 'crop';
 
 /** 枠のつまみ。n=上 s=下 e=右 w=左、2 文字は四隅 */
 export type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -159,15 +160,31 @@ export function scaleByHandle(
   return scaleAbout(t0, Math.max(0, k), anchor, center0, W, H);
 }
 
+/** 2 本指で動かすとき、指の間隔がこの比率まで変わっても拡大縮小しない（移動だけにする） */
+export const PINCH_DEADZONE = 0.08;
+
+/**
+ * 指の間隔の比 r から倍率を出す。|r−1| が dead 以内なら 1（移動だけ）、
+ * 超えたら超えた分だけ拡大縮小する（境目で倍率が飛ばない）。
+ */
+export function pinchScale(r: number, dead: number): number {
+  if (!Number.isFinite(r) || r <= 0) return 1;
+  if (dead <= 0) return r;
+  if (r > 1 + dead) return r / (1 + dead);
+  if (r < 1 - dead) return r / (1 - dead);
+  return 1;
+}
+
 /**
  * 2 本指のピンチ。開始時の 2 点の中点を基準に、指の間隔の比で拡大縮小し、中点の移動分だけ動かす。
+ * dead を渡すと、間隔の変化が小さいうちは拡大縮小せず移動だけにする。
  */
 export function pinchTransform(
-  t0: ClipTransform, start: [Pt, Pt], cur: [Pt, Pt], center0: Pt, W: number, H: number,
+  t0: ClipTransform, start: [Pt, Pt], cur: [Pt, Pt], center0: Pt, W: number, H: number, dead = 0,
 ): ClipTransform {
   const d0 = Math.hypot(start[0].x - start[1].x, start[0].y - start[1].y);
   const d1 = Math.hypot(cur[0].x - cur[1].x, cur[0].y - cur[1].y);
-  const k = d0 > 1 ? d1 / d0 : 1;
+  const k = d0 > 1 ? pinchScale(d1 / d0, dead) : 1;
   const m0 = { x: (start[0].x + start[1].x) / 2, y: (start[0].y + start[1].y) / 2 };
   const m1 = { x: (cur[0].x + cur[1].x) / 2, y: (cur[0].y + cur[1].y) / 2 };
   return scaleAbout(t0, k, m0, center0, W, H, { x: m1.x - m0.x, y: m1.y - m0.y });
@@ -194,7 +211,7 @@ export function cropByHandle(
 /** つまみ・操作に合うカーソル */
 export function handleCursor(h: Handle | 'inside' | null, tool: TransformTool): string {
   if (h === null) return '';
-  if (h === 'inside') return tool === 'move' ? 'move' : '';
+  if (h === 'inside') return tool === 'transform' ? 'move' : '';
   switch (h) {
     case 'n':
     case 's':

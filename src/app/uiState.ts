@@ -6,7 +6,8 @@ export type MobileTab = 'media' | 'edit' | 'subtitle' | 'export';
 /** モバイルの下部タブ（null = シートを閉じている） */
 export const mobileTab = signal<MobileTab | null>(null);
 /** プレビュー上でクリップを操作する道具（移動 / 拡大縮小 / トリミング） */
-export const transformTool = signal<'move' | 'scale' | 'crop'>('move');
+/** プレビュー上の道具: 移動・拡大縮小（ひとまとめ） / トリミング */
+export const transformTool = signal<'transform' | 'crop'>('transform');
 /** 書き出しダイアログ（デスクトップ） */
 export const exportOpen = signal(false);
 /** 画面幅 < 900px */
