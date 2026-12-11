@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { restoreLastProject, startAutosave } from '../app/autosave';
 import { persistSessionForApp } from '../app/actions';
 import { isInstalledApp, setupPwa } from '../platform/pwa';
+import { installApp } from '../app/install';
 import { collectDropped, handleDropped, hasFiles } from '../app/dropFiles';
 import { bootError, initServices, services } from '../app/services';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -45,7 +46,14 @@ async function boot() {
     await restoreLastProject();
     startAutosave();
   } else {
-    // アプリとして入れていないときは毎回新しいプロジェクト。閉じる前に確認する
+    // アプリとして入れていないときは毎回新しいプロジェクト。最初に、入れると保存できることを知らせる
+    toast(
+      'アプリとしてインストールすると、作業の状態を保存して、次に開いたとき続きから始められます。今のままだと、閉じると作業内容は残りません',
+      'info',
+      15000,
+      { label: 'インストール', run: () => void installApp() },
+    );
+    // 閉じる前に確認する
     addEventListener('beforeunload', (e) => {
       const p = store.project.value;
       if (p.mainTrack.clips.length > 0 || p.subtitleTrack.items.length > 0) {
