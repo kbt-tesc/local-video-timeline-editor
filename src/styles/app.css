@@ -409,6 +409,16 @@ input[type='range'] {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+/* プロジェクト名と保存状態。幅が足りないときは名前から省略し、右のボタンには重ならない */
+.brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
 }
 .brand > svg {
   color: var(--accent);
@@ -419,11 +429,17 @@ input[type='range'] {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .save-state {
   font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .save-state.error {
   color: var(--danger);
@@ -1469,6 +1485,21 @@ progress::-moz-progress-bar {
 }
 .is-mobile .hide-narrow {
   display: none;
+}
+/* スマホ: 保存状態はプロジェクト名の下に小さく出す */
+.is-mobile .brand-text {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  line-height: 1.2;
+}
+.is-mobile .project-name {
+  font-size: 14px;
+  max-width: 100%;
+}
+.is-mobile .save-state {
+  font-size: 10px;
+  max-width: 100%;
 }
 .m-main {
   flex: 1;

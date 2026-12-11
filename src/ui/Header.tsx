@@ -95,10 +95,12 @@ export function Header() {
     <header class="app-header">
       <div class="brand">
         <Icon name="film" size={20} />
-        <h1 class="project-name" title={p.name}>
-          {p.name}
-        </h1>
-        {st && <span class={`save-state ${saveState.value}`}>{st}</span>}
+        <div class="brand-text">
+          <h1 class="project-name" title={p.name}>
+            {p.name}
+          </h1>
+          {st && <span class={`save-state ${saveState.value}`}>{st}</span>}
+        </div>
       </div>
       <div class="header-actions">
         <button
